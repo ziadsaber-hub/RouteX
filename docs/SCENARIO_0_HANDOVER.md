@@ -69,7 +69,7 @@ If SUMO is installed elsewhere, update the `SUMO` constant in both:
 - `dokki_sumo/experiments/scenario_0/src/run_scenarios.py`
 - `dokki_sumo/experiments/scenario_0/src/run_scenarios_pair2.py`
 
-Python dependencies for the experiment runners are listed in `requirements-scenario0.txt`. Optional map-building dependencies are listed separately in `requirements-map.txt`.
+Python dependencies for the experiment runners and map-building scripts are consolidated in `requirements.txt`.
 
 ### 3.3 Shared simulation settings
 
@@ -372,7 +372,7 @@ From the repository root in PowerShell:
 py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install -r requirements-scenario0.txt
+python -m pip install -r requirements.txt
 sumo --version
 python --version
 ```
@@ -438,7 +438,7 @@ The cleaned package is structured to be committed from the repository root. Afte
 
 ```powershell
 git status
-git add README.md docs requirements-scenario0.txt requirements-map.txt .gitignore dokki_sumo
+git add README.md docs requirements.txt .gitignore dokki_sumo
 git commit -m "Prepare Dokki SUMO Scenario 0 handover"
 git push origin <your-branch>
 ```

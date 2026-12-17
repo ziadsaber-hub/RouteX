@@ -27,7 +27,7 @@ python dokki_sumo/experiments/model_d/src/run_model_d_route1.py
 2. `--controller-off` must reproduce the Scenario 0 numbers (S1 = 325 s, S2 = 962 s). If not, the hook is wrong.
 3. Then run all six conditions. Results go to `dokki_sumo/experiments/model_d/outputs/route_1_model_d/`.
 
-Dependencies: the same as Scenario 0 (`requirements-scenario0.txt`), SUMO 1.28.0, Python 3.13.
+Dependencies: the same as Scenario 0 (`requirements.txt`), SUMO 1.28.0, Python 3.13.
 
 ## Signals on Route 1
 TLS 172 (approach `e192to172k0`), TLS 28 (`e122to28k0`), TLS 203 (`e168to203k0`). All are static, 90 s cycle.
