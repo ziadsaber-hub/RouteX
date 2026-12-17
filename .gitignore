@@ -6,3 +6,4 @@ __pycache__/
 *.bak
 
 dokki_sumo_before_cleanup/
+test_ignore/

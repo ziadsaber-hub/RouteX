@@ -23,7 +23,7 @@ ap = argparse.ArgumentParser(add_help=False)
 ap.add_argument("--route", choices=["1", "2"], required=True)
 known, rest = ap.parse_known_args()
 if "--output-tag" not in rest:
-    rest += ["--output-tag", f"model_c_v1plus_route_{known.route}"]
+    rest += ["--output-tag", f"model_c_v1plus_fair_route_{known.route}"]
 import xml.etree.ElementTree as ET
 sys.argv = [sys.argv[0]] + rest
 
@@ -45,7 +45,6 @@ if known.route == "2":
            '        ambulance_route = list(_mc_route.edges)\n'
            '        estimated_time = float(_mc_route.travelTime)\n')
     m.PATCHES[0] = (OLD, NEW)
-    m.PATCHES.extend([('    # Validate only what matters to this experiment: the ambulance\'s\n    # reference route and the selected disruption edges. Do not inspect,\n    # reroute, or guarantee background-traffic OD reachability.\n    missing_route_edges = [\n        edge for edge in PAIR2_REFERENCE_ROUTE if edge not in edge_data\n    ]\n    if missing_route_edges:\n        raise RuntimeError(\n            "Ambulance reference route contains missing SUMO edges: "\n            + ", ".join(missing_route_edges)\n        )\n    disconnected_pairs = [\n        (first, second)\n        for first, second in zip(PAIR2_REFERENCE_ROUTE, PAIR2_REFERENCE_ROUTE[1:])\n        if not transition_graph.has_edge(first, second)\n    ]\n    if disconnected_pairs:\n        raise RuntimeError(\n            "Ambulance reference route contains disconnected edge pairs: "\n            + repr(disconnected_pairs)\n        )\n    if edge_data[PAIR2_REFERENCE_ROUTE[0]]["from"] != ORIGIN:\n        raise RuntimeError("Ambulance reference route does not start at node 4.")\n    if edge_data[PAIR2_REFERENCE_ROUTE[-1]]["to"] != DESTINATION:\n        raise RuntimeError("Ambulance reference route does not end at hospital_95.")\n', ''), ('    reference_route_length_m = sum(\n        float(edge_data[edge]["length"]) for edge in PAIR2_REFERENCE_ROUTE\n    )\n    print(\n        f"Ambulance reference route validated: {len(PAIR2_REFERENCE_ROUTE)} edges, "\n        f"{reference_route_length_m:.2f} m"\n    )\n    for detour_scenario in ("S5", "S6"):\n        detour = validate_ambulance_detour(\n            detour_scenario, edge_data, transition_graph, lane_transition_map\n        )\n        print(\n            f"{detour_scenario} detour prevalidated: {len(detour)} edges; "\n            "all edge-to-edge lane connections exist."\n        )\n\n', ''), ('"reference_route_edges": PAIR2_REFERENCE_ROUTE,', '"reference_route_edges": None,'), ('"reference_route_length_m": reference_route_length_m,', '"reference_route_length_m": None,'), ('"known_ambulance_blockage_edges_avoided_after_disruption": list(AMBULANCE_KNOWN_BLOCKAGE_EDGES),', '"known_ambulance_blockage_edges_avoided_after_disruption": [],')])
 
 MC = m.ModelC
 _begin, _initial, _search = MC.begin, MC.initial_route, MC.search
@@ -74,6 +73,15 @@ def costs(self, closed):
             pass
         out[e] = max(d["length"] / speed, cfg["min_edge_travel_time_s"])
     return out
+
+
+def _jammed(self, e, min_wait=60.0):
+    # a real jam: cars on the edge stopped for > 60 s on average (a red light is shorter)
+    try:
+        h = int(self.T.edge.getLastStepHaltingNumber(e))
+        return h > 0 and float(self.T.edge.getWaitingTime(e)) / h > min_wait
+    except Exception:
+        return False
 
 
 def search(self, start, dst, costs, closed, pen=None):
@@ -114,12 +122,7 @@ def begin(self, scenario):
 
 
 def initial_route(self):
-    self.light_traffic_start = self.T.vehicle.getIDCount() <= 120
-    self.initial_light_costs = self.light_traffic_start
-    try:
-        r = _initial(self)
-    finally:
-        self.initial_light_costs = False
+    r = _initial(self)
     ends = (r.edges[0], r.edges[-1])
     try:
         sp = nx.dijkstra_path(self.G, ends[0], ends[1],
@@ -127,6 +130,24 @@ def initial_route(self):
         self.shortest_len = self.length(sp)   # includes the first edge
     except Exception:
         self.shortest_len = self.length(r.edges)
+    self._cut_seen = set()
+    self._ms0 = {}
+    for e in self.edge_data:
+        try:
+            self._ms0[e] = float(self.T.lane.getMaxSpeed(e + '_0'))
+        except Exception:
+            pass
+    try:
+        ref = self.ns.get("PAIR2_REFERENCE_ROUTE")
+        if not ref and callable(self.ns.get("find_initial_route")):
+            ref = self.ns["find_initial_route"]().edges
+        ref = list(ref or [])
+        if ref and ref != list(r.edges) and not any(_jammed(self, e) for e in ref):
+            r.edges = ref
+            r.travelTime = self.route_cost(ref, self.costs(set()), 1.0)
+            print("Model C: no jam on the normal route -> keep it")
+    except Exception as exc:
+        print(f"Model C start check skipped ({exc})")
     return r
 
 
@@ -146,6 +167,8 @@ def step(self, timestamp, closed_edges, edge_data, scenario_id,
     self.last_check = timestamp
 
     closed = set(closed_edges)
+    if closed and cfg.get("avoid_known_blockage_edges_after_closure", False):
+        closed |= {e for e in self.ns.get("AMBULANCE_KNOWN_BLOCKAGE_EDGES", ()) if e != road}
     near = int(T.vehicle.getRouteIndex(self.amb))
     idx = min((i for i, e in enumerate(route) if e == road), key=lambda i: abs(i - near))
     remaining, dst = route[idx:], route[-1]
@@ -166,36 +189,29 @@ def step(self, timestamp, closed_edges, edge_data, scenario_id,
 
     costs = self.costs(closed)
     blocked = [e for e in remaining[1:] if e in closed]
-    if (self.light_traffic_start and not blocked and not self.live_slow_edges
-            and T.vehicle.getWaitingTime(self.amb) < 60.0):
-        self.streak, self.streak_route = 0, None
-        return
     cur_cost = INF if blocked else self.route_cost(remaining, costs, frac)
-    excluded = closed
-    best = None
-    if closed and self.live_slow_edges:
-        preferred = closed | (self.live_slow_edges - {road, dst})
-        best = self.search(road, dst, costs, preferred)
-        if best is not None:
-            excluded = preferred
-    if best is None:
-        best = self.search(road, dst, costs, closed)
+    best = self.search(road, dst, costs, closed)
 
-    if best is not None and excluded != closed and blocked:
-        direct = self.search(road, dst, costs, closed)
-        if (direct is not None and self.route_cost(best, costs, frac)
-                > 1.74 * self.route_cost(direct, costs, frac)):
-            best, excluded = direct, closed
-
-    if blocked:
+    newcut = []
+    for e in remaining[1:]:
+        if e in getattr(self, '_ms0', {}) and e not in self._cut_seen:
+            try:
+                if float(T.lane.getMaxSpeed(e + '_0')) < 0.6 * self._ms0[e]:
+                    newcut.append(e)
+            except Exception:
+                pass
+    if newcut:
+        self._cut_seen |= set(newcut)
+    force = bool(newcut) and not blocked and best is not None and best != remaining
+    if blocked or force:
         self.streak, self.streak_route = 0, None
-        reason, trig, thr = "closure", blocked[0], "forced"
+        reason, trig, thr = ("closure", blocked[0], "forced") if blocked else ("disruption", newcut[0], "forced")
         if best is None and self.lane_rule:
             self.lane_rule = None                      # closure: any legal lane is better than none
             best = self.search(road, dst, costs, closed)
         if best is None:
-            if blocked[0] not in self.failed_blocked:
-                self.failed_blocked.add(blocked[0])
+            if trig not in self.failed_blocked:
+                self.failed_blocked.add(trig)
                 reroute_state["failed_reroutes"] += 1
                 self._record(timestamp, road, remaining, reason, trig, thr, [], None,
                              INF, "no_valid_alternative", scenario_events)
@@ -207,7 +223,7 @@ def step(self, timestamp, closed_edges, edge_data, scenario_id,
         new_cost = self.route_cost(best, costs, frac)
         saving = (cur_cost - new_cost) / cur_cost if cur_cost > 0 else 0.0
         need = max(cfg["minimum_saving_fraction"], cfg["minimum_saving_s"] / cur_cost) if cur_cost > 0 else 1.0
-        if saving <= need:
+        if saving <= need or not any(_jammed(self, e) for e in remaining[1:]):
             self.streak, self.streak_route = 0, None
             return
         # detour guard
@@ -227,7 +243,7 @@ def step(self, timestamp, closed_edges, edge_data, scenario_id,
         reason, trig, thr = "threshold_exceeded", round(saving, 4), round(need, 4)
 
     new_cost = self.route_cost(best, costs, frac)
-    alts = self.alternatives(road, dst, costs, excluded, best, new_cost, frac)
+    alts = self.alternatives(road, dst, costs, closed, best, new_cost, frac)
     chosen, chosen_cost = min(alts, key=lambda rc: rc[1])
     try:
         T.vehicle.setRoute(self.amb, chosen)
@@ -257,43 +273,20 @@ def step(self, timestamp, closed_edges, edge_data, scenario_id,
 def costs_v1(self, closed):
     # v1 live SUMO travel times, without the 10x cap: a fully stopped (blocked) edge must look blocked
     T, c = self.T, {}
-    self.live_slow_edges = set()
-    if getattr(self, "initial_light_costs", False):
-        # Per-edge allowance approximates junction traversal. The distance
-        # term discourages long detours on uncertain light-traffic estimates.
-        return {edge: data["length"] / min(data["speed"], 16.67)
-                      + 2.0 + 0.06 * data["length"]
-                for edge, data in self.edge_data.items() if edge not in closed}
     floor = self.cfg["min_edge_travel_time_s"]
     for e, d in self.edge_data.items():
         if e in closed:
             continue
         free = d["length"] / max(d["speed"], 0.1)
         try:
-            limit = float(T.lane.getMaxSpeed(e + "_0"))
-            if limit < 0.60 * d["speed"]:
-                self.live_slow_edges.add(e)
-            free = d["length"] / max(limit, 0.1)
+            free = d["length"] / max(float(T.lane.getMaxSpeed(e + "_0")), 0.1)
         except Exception:
             pass
         try:
             tt = float(T.edge.getTraveltime(e))
         except Exception:
             tt = free
-        try:
-            lanes = max(1, T.edge.getLaneNumber(e))
-            queue = T.edge.getLastStepHaltingNumber(e) / lanes
-            occupancy = T.edge.getLastStepOccupancy(e) / 100.0
-        except (AttributeError, T.TraCIException):
-            queue, occupancy = 0.0, 0.0
-        # Smooth stalled snapshots, while accounting for the observed queue.
-        moving_cost = min(max(tt, free, floor), 10 * free)
-        c[e] = moving_cost + 4.0 * queue + free * min(1.0, occupancy)
-        # getWaitingTime aggregates live stopped-vehicle waiting on the edge.
-        # A long-standing queue can make a detour unsuitable even at low occupancy.
-        if queue > 0:
-            waiting = T.edge.getWaitingTime(e)
-            c[e] += min(180.0, waiting / lanes)
+        c[e] = min(max(tt, free, floor), free * 1000)
     return c
 
 
@@ -304,13 +297,7 @@ _load = m.load_baseline
 
 
 def load_baseline(cfg, sumo_path):
-    from shared_disruptions import apply_shared_disruptions
-
-    cfg["route_id"] = f"Route {known.route}"
     ns = _load(cfg, sumo_path)
-    apply_shared_disruptions(ns, int(known.route))
-    ns.pop("PAIR2_REFERENCE_ROUTE", None)
-    ns["AMBULANCE_KNOWN_BLOCKAGE_EDGES"] = ()
     orig = ns.get("manage_ambulance_overtake")
     if orig is None:
         return ns
