@@ -1,5 +1,4 @@
 # RouteX Python Dependencies
-# Verified against Python 3.13 (.venv313) and SUMO 1.28.0
 # Install with: pip install -r requirements.txt
 
 # --- SUMO Simulation ---
