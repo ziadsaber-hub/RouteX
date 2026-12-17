@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RouteX — Project Links</title>
+  <style>
+    :root {
+      --navy: #0B1E40;
+      --navy-light: #163161;
+      --red: #B91C1C;
+      --red-hover: #991B1B;
+      --bg: #F4F6FA;
+      --card: #FFFFFF;
+      --text: #0F172A;
+      --muted: #475569;
+      --border: #E2E8F0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: linear-gradient(160deg, #0B1E40 0%, #132C59 50%, #0B1E40 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      color: var(--text);
+    }
+    .container {
+      width: 100%;
+      max-width: 440px;
+      background: var(--card);
+      border-radius: 24px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+    }
+    .header {
+      background: var(--navy);
+      color: #FFFFFF;
+      padding: 32px 24px 26px;
+      text-align: center;
+      border-bottom: 5px solid var(--red);
+    }
+    .brand {
+      font-size: 2.35rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+    }
+    .brand span { color: #EF4444; }
+    .subtitle {
+      margin-top: 10px;
+      font-size: 0.92rem;
+      color: #CBD5E1;
+      line-height: 1.45;
+    }
+    .badge {
+      display: inline-block;
+      margin-top: 14px;
+      padding: 4px 12px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #E2E8F0;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 999px;
+    }
+    .body {
+      padding: 26px 22px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .prompt {
+      text-align: center;
+      font-size: 0.9rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .link-card {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      text-decoration: none;
+      padding: 18px 18px;
+      border-radius: 16px;
+      border: 1.5px solid var(--border);
+      background: #FFFFFF;
+      color: var(--text);
+      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+    }
+    .link-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 24px rgba(11, 30, 64, 0.12);
+    }
+    .link-card.github:hover { border-color: var(--navy); }
+    .link-card.drive:hover { border-color: var(--red); }
+    .icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .github .icon { background: var(--navy); color: #FFFFFF; }
+    .drive .icon { background: var(--red); color: #FFFFFF; }
+    .info { flex: 1; min-width: 0; }
+    .info h2 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--navy);
+      margin-bottom: 3px;
+    }
+    .info p {
+      font-size: 0.83rem;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+    .arrow {
+      font-size: 1.25rem;
+      color: #94A3B8;
+      font-weight: 600;
+    }
+    .footer {
+      text-align: center;
+      padding: 0 22px 22px;
+      font-size: 0.76rem;
+      color: #94A3B8;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <div class="brand">Route<span>X</span></div>
+      <p class="subtitle">Traffic-Aware Emergency-Vehicle Routing &amp; Signal Priority in Dokki, Greater Cairo</p>
+      <div class="badge">Cairo University &bull; Faculty of Engineering</div>
+    </header>
+    <section class="body">
+      <p class="prompt">Choose where you want to go:</p>
+
+      <a class="link-card github" href="https://github.com/ziadsaber-hub/RouteX">
+        <div class="icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.08 11.08 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+          </svg>
+        </div>
+        <div class="info">
+          <h2>GitHub Repository</h2>
+          <p>Source code, Models A&ndash;D, SUMO network &amp; presentation runner</p>
+        </div>
+        <div class="arrow">&rsaquo;</div>
+      </a>
+
+      <a class="link-card drive" href="https://drive.google.com/drive/folders/1ePXj5tq3-8oqCCMU7hZVs9BOUARiTDZA">
+        <div class="icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M8.5 3.5h7l6.5 11.25-3.5 6H5.5l-3.5-6L8.5 3.5zm1.16 2L4.23 14.9l2.33 4.03h10.88l2.33-4.03L14.34 5.5H9.66zM12 8.2l3.9 6.75H8.1L12 8.2z"/>
+          </svg>
+        </div>
+        <div class="info">
+          <h2>Google Drive Folder</h2>
+          <p>Full research report, slides, figures, datasets &amp; project files</p>
+        </div>
+        <div class="arrow">&rsaquo;</div>
+      </a>
+    </section>
+    <footer class="footer">RouteX Team &bull; MTHG102</footer>
+  </main>
+</body>
+</html>
