@@ -1026,6 +1026,17 @@ def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int
 # =============================================================================
 # Interactive Menu & CLI
 # =============================================================================
+def normalize_scenarios(raw: str, default: str = "") -> str:
+    """Normalize scenario selection (case-insensitive; supports commas/spaces and 'all')."""
+    text = raw.strip()
+    if not text:
+        return default
+    if text.lower() == "all":
+        return ""
+    tokens = [tok.upper() for tok in text.replace(",", " ").split() if tok]
+    return ",".join(tokens)
+
+
 def interactive_menu() -> None:
     print("\n" + "=" * 60)
     print("  RouteX Presentation Launcher (Dokki, Greater Cairo)")
@@ -1047,9 +1058,8 @@ def interactive_menu() -> None:
         run_model_b(mask_pct=int(pct))
     elif choice in ("2", "4", "5", "6"):
         route = input("Route (1 or 2) [default 1]: ").strip() or "1"
-        scen = input("Scenario (e.g. S1, S2, S3, S4, S5, S6; blank = all) [default S4]: ").strip()
-        if not scen:
-            scen = "S4"
+        raw_scen = input("Scenario (s1, s2, s3, s4, s5, s6, or all) [default s4]: ").strip()
+        scen = normalize_scenarios(raw_scen, default="S4")
         gui_ans = (input("Open visual SUMO-GUI? (y/n) [default y]: ").strip() or "y").lower()
         gui = gui_ans.startswith("y")
         delay = 80 if gui else 0
@@ -1075,7 +1085,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--verify-only", action="store_true", help="Alias for --no-gui: verify matrices without opening SUMO-GUI")
     pa.add_argument("--delay", type=int, default=30, help="SUMO-GUI step delay in ms for Model A visual map (default: 30)")
 
-    pb = sub.add_parser("b", help="Model B: live estimation (Real vs Estimated + Error %)")
+    pb = sub.add_parser("b", help="Model B: live estimation (Real vs Estimated + Error %%)")
     pb.add_argument("--mask-pct", type=int, default=20, help="Percentage of observed roads to mask (default: 20)")
     pb.add_argument("--seed", type=int, default=42, help="Random seed for road masking (default: 42)")
     pb.add_argument("--rows", type=int, default=12, help="Number of sample road-bin rows to display (default: 12)")
@@ -1111,15 +1121,15 @@ def main() -> None:
     if args.mode == "a":
         run_model_a(verify_only=(args.verify_only or args.no_gui), delay_ms=args.delay)
     elif args.mode == "s0":
-        run_scenario_0(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, not args.no_follow, args.zoom)
+        run_scenario_0(args.route, normalize_scenarios(args.scenarios), args.seed, args.gui, args.delay, args.output_tag, not args.no_follow, args.zoom)
     elif args.mode == "b":
         run_model_b(mask_pct=args.mask_pct, seed=args.seed, sample_rows=args.rows, edge_id=args.edge_id)
     elif args.mode == "c":
-        run_model_c(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, not args.no_follow, args.zoom)
+        run_model_c(args.route, normalize_scenarios(args.scenarios), args.seed, args.gui, args.delay, args.output_tag, not args.no_follow, args.zoom)
     elif args.mode == "d":
-        run_model_d(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, args.controller_off, not args.no_follow, args.zoom)
+        run_model_d(args.route, normalize_scenarios(args.scenarios), args.seed, args.gui, args.delay, args.output_tag, args.controller_off, not args.no_follow, args.zoom)
     elif args.mode == "cd":
-        run_model_cd(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, args.v5, not args.no_follow, args.zoom)
+        run_model_cd(args.route, normalize_scenarios(args.scenarios), args.seed, args.gui, args.delay, args.output_tag, args.v5, not args.no_follow, args.zoom)
 
 
 if __name__ == "__main__":
