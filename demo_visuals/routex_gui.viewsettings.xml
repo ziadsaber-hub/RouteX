@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<viewsettings>
+    <scheme name="real world">
+        <opengl antialiase="1" dither="0"/>
+        <background backgroundColor="236,238,240" showGrid="0"/>
+        <edges laneEdgeMode="0" laneShowBorders="1" showBikeMarkings="0" showLinkDecals="1"
+               showRails="0" hideConnectors="1" widthExaggeration="1.0" minSize="0.0"
+               showDirection="0" showSublanes="1" spreadSuperposed="0"
+               edgeParam="EDGE_KEY" laneParam="LANE_KEY" vehicleParam="PARAM_NUMERICAL"
+               vehicleScaleParam="PARAM_NUMERICAL" vehicleTextParam="PARAM_TEXT"
+               edgeData="speed" edgeDataID="" edgeDataScaling="">
+            <colorScheme name="uniform">
+                <entry color="58,64,72"/>
+            </colorScheme>
+        </edges>
+        <vehicles vehicleMode="0" vehicleQuality="2" vehicle_minSize="2.6"
+                  vehicle_exaggeration="1.75" vehicle_constantSize="0"
+                  vehicle_constantSizeSelected="0" showBlinker="1"
+                  drawLaneChangePreference="0" showBTRange="0" showRouteIndex="0"
+                  scaleLength="1" drawReversed="0" showParkingInfo="0" showChargingInfo="0">
+            <colorScheme name="given/assigned vehicle color">
+                <entry color="220,220,220"/>
+            </colorScheme>
+        </vehicles>
+        <junctions junctionMode="0" drawLinkTLIndex_show="0" drawLinkJunctionIndex_show="0"
+                   showLane2Lane="0" drawShape="1" drawCrossingsAndWalkingareas="0"
+                   junction_minSize="1.0" junction_exaggeration="1.0">
+            <colorScheme name="uniform">
+                <entry color="58,64,72"/>
+            </colorScheme>
+        </junctions>
+        <additionals addMode="0" add_minSize="1.0" add_exaggeration="1.5"/>
+        <pois poi_minSize="0.0" poi_exaggeration="1.5"/>
+    </scheme>
+    <decal file="dokki_map_bg.png" centerX="996.94" centerY="602.34" centerZ="-10.00"
+           width="2615.72" height="2149.77" altitude="0.00" rotation="0.00"
+           tilt="0.00" roll="0.00" layer="-10.00" screenRelative="0"/>
+</viewsettings>

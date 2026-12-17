@@ -1,9 +1,55 @@
+# =============================================================================
+# Python & Virtual Environments
+# =============================================================================
 .venv/
 .venv*/
+venv/
+env/
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
-*.bak
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.eggs/
+build/
+dist/
 
+# =============================================================================
+# RouteX Demo & Runtime Outputs
+# =============================================================================
+dokki_sumo/experiments/scenario_0/outputs/demo_*/
+model_D/outputs/demo_*/
+model_A/matrices/Verification_Report.json
+
+# =============================================================================
+# Logs, Temp & Backup Files
+# =============================================================================
+*.log
+!dokki_sumo/network/netconvert.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+~$*.xls
+~$*.xlsx
+
+# =============================================================================
+# OS & Editor Junk
+# =============================================================================
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# =============================================================================
+# Local Archives & Scratch Directories
+# =============================================================================
 dokki_sumo_before_cleanup/
 test_ignore/
+
