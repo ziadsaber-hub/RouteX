@@ -132,12 +132,18 @@ def _i(val, default=0):
 def print_simulation_report(arm_label: str, route: str, output_dir: Path, requested_scenarios: str = "") -> None:
     """Print a clean, publication-grade terminal summary matching Chapter 4 of the paper."""
     summary_csv = output_dir / "all_scenarios_summary.csv"
-    if not summary_csv.exists():
-        print(f"No summary found at {summary_csv}")
+    rows = []
+    if summary_csv.exists():
+        with summary_csv.open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+    elif output_dir.exists():
+        # Fallback if a multi-scenario batch was closed early: load any finished scenario_summary.csv
+        for sub_csv in sorted(output_dir.glob("S*/scenario_summary.csv")):
+            with sub_csv.open(encoding="utf-8-sig") as f:
+                rows.extend(list(csv.DictReader(f)))
+    if not rows:
+        print(f"No completed scenario results found in {output_dir}")
         return
-
-    with summary_csv.open(encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
 
     # If user requested a specific subset on Route 1 (which runs S2 first internally), keep all ran rows
     # in clean S1..S6 order
@@ -441,6 +447,8 @@ def install_gui_traci_hook(
         if is_gui:
             if "--start" not in cmd:
                 cmd.append("--start")
+            if "--quit-on-end" not in cmd:
+                cmd.append("--quit-on-end")
             if "--delay" not in cmd:
                 cmd.extend(["--delay", "0"])  # pacing handled dynamically in _wrapped_step
             if active_vs.exists() and "--gui-settings-file" not in cmd:
@@ -555,12 +563,15 @@ def run_scenario_0(route: str, scenarios: str, seed: int, gui: bool, delay_ms: i
     if scenarios:
         argv += ["--scenarios", scenarios]
     sys.argv = argv
-    print(f"\nRunning Scenario 0 (Baseline) | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
-    with quiet_simulation_logs():
-        mod.main()
-    print_simulation_report(
-        "Scenario 0 (Baseline)", route, DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag, scenarios
-    )
+    print(f"\nRunning Scenario 0 (Baseline) | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...", flush=True)
+    out_dir = DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag
+    try:
+        with quiet_simulation_logs():
+            mod.main()
+    except Exception as exc:
+        print(f"\nSimulation stopped early ({type(exc).__name__}: {exc})")
+    finally:
+        print_simulation_report("Scenario 0 (Baseline)", route, out_dir, scenarios)
 
 
 # =============================================================================
@@ -707,12 +718,15 @@ def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 
     mc_launcher.m.BASE_FILE = SCENARIO0_SRC / ("run_scenarios.py" if route == "1" else "run_scenarios_pair2.py")
     mc_launcher.m.CONFIG_FILE = MODEL_C_CFG / ("model_c_config_route1.json" if route == "1" else "model_c_config.json")
-    print(f"\nRunning Model C (Dynamic Routing) | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
-    with quiet_simulation_logs():
-        mc_launcher.m.main()
-    print_simulation_report(
-        "Model C (Dynamic Routing)", route, DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag, scenarios
-    )
+    print(f"\nRunning Model C (Dynamic Routing) | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...", flush=True)
+    out_dir = DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag
+    try:
+        with quiet_simulation_logs():
+            mc_launcher.m.main()
+    except Exception as exc:
+        print(f"\nSimulation stopped early ({type(exc).__name__}: {exc})")
+    finally:
+        print_simulation_report("Model C (Dynamic Routing)", route, out_dir, scenarios)
 
 
 # =============================================================================
@@ -745,10 +759,15 @@ def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
         argv.append("--controller-off")
     sys.argv = argv
     label = "Model D (Controller OFF)" if controller_off else "Model D (Signal Priority)"
-    print(f"\nRunning {label} | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
-    with quiet_simulation_logs():
-        mod.main()
-    print_simulation_report(label, route, MODEL_D_DIR / "outputs" / tag, scenarios)
+    print(f"\nRunning {label} | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...", flush=True)
+    out_dir = MODEL_D_DIR / "outputs" / tag
+    try:
+        with quiet_simulation_logs():
+            mod.main()
+    except Exception as exc:
+        print(f"\nSimulation stopped early ({type(exc).__name__}: {exc})")
+    finally:
+        print_simulation_report(label, route, out_dir, scenarios)
 
 
 # =============================================================================
@@ -789,12 +808,15 @@ def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int
     runner_mod.BASE_FILE = SCENARIO0_SRC / ("run_scenarios.py" if route == "1" else "run_scenarios_pair2.py")
     runner_mod.CONFIG_FILE = MODEL_C_CFG / ("model_c_config_route1.json" if route == "1" else "model_c_config.json")
     label = "RouteX v5 (C + D)" if use_v5 else "Model C + D (Integrated RouteX)"
-    print(f"\nRunning {label} | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
-    with quiet_simulation_logs():
-        runner_mod.main()
-    print_simulation_report(
-        label, route, DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag, scenarios
-    )
+    print(f"\nRunning {label} | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...", flush=True)
+    out_dir = DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag
+    try:
+        with quiet_simulation_logs():
+            runner_mod.main()
+    except Exception as exc:
+        print(f"\nSimulation stopped early ({type(exc).__name__}: {exc})")
+    finally:
+        print_simulation_report(label, route, out_dir, scenarios)
 
 
 # =============================================================================
