@@ -74,17 +74,18 @@ def find_sumo_binary(gui: bool) -> str:
 
 
 def install_gui_traci_hook(
-    delay_ms: int = 60,
+    delay_ms: int = 80,
+    warmup_delay_ms: int = 30,
     follow_ambulance: bool = True,
     zoom: float = 850.0,
     ambulance_id: str = "ambulance_1",
 ) -> None:
     """Wrap traci.start & traci.simulationStep in memory for SUMO-GUI presentation mode.
 
-    - Warm-up (before ambulance spawns): runs at delay=0 ms so you can freely explore
-      the Dokki map while traffic builds up quickly.
+    - Warm-up (before ambulance spawns): runs at `warmup_delay_ms` (default 30 ms) so
+      you can smoothly explore the Dokki map manually before deployment.
     - On ambulance deployment: automatically locks SUMO-GUI onto `ambulance_1`
-      (`trackVehicle` + `setZoom`) and paces steps at `delay_ms` (default 60 ms) for
+      (`trackVehicle` + `setZoom`) and paces steps at `delay_ms` (default 80 ms) for
       smooth, watchable visualization without wasting presentation time.
     - Leaves all team-member source files completely untouched.
     """
@@ -107,7 +108,7 @@ def install_gui_traci_hook(
             if "--start" not in cmd:
                 cmd.append("--start")
             if "--delay" not in cmd:
-                cmd.extend(["--delay", "0"])  # fast warm-up until ambulance deploys
+                cmd.extend(["--delay", "0"])  # pacing handled dynamically in _wrapped_step
             if VIEW_SETTINGS.exists() and "--gui-settings-file" not in cmd:
                 cmd.extend(["--gui-settings-file", str(VIEW_SETTINGS)])
         return orig_start(cmd, *args, **kwargs)
@@ -141,8 +142,9 @@ def install_gui_traci_hook(
         elif not in_sim and state["tracked"]:
             state["active"] = False
 
-        if state["active"] and delay_ms > 0:
-            time.sleep(delay_ms / 1000.0)
+        step_delay = delay_ms if state["active"] else warmup_delay_ms
+        if step_delay > 0:
+            time.sleep(step_delay / 1000.0)
         return res
 
     _wrapped_start._routex_gui_wrapped = True
@@ -445,7 +447,7 @@ def interactive_menu() -> None:
             scen = "S4"
         gui_ans = (input("Open visual SUMO-GUI? (y/n) [default y]: ").strip() or "y").lower()
         gui = gui_ans.startswith("y")
-        delay = 60 if gui else 0
+        delay = 80 if gui else 0
         if choice == "2":
             run_scenario_0(route, scen, seed=1, gui=gui, delay_ms=delay, output_tag="")
         elif choice == "4":
@@ -482,7 +484,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--scenarios", default="", help="Comma list e.g. S4 or S1,S4 (default: all six)")
         p.add_argument("--seed", type=int, default=1, help="SUMO random seed (default: 1)")
         p.add_argument("--gui", action="store_true", help="Run visually in SUMO-GUI")
-        p.add_argument("--delay", type=int, default=60, help="SUMO-GUI step delay in ms after ambulance deploys (default: 60)")
+        p.add_argument("--delay", type=int, default=80, help="SUMO-GUI step delay in ms after ambulance deploys (default: 80; warm-up is 30)")
         p.add_argument("--zoom", type=float, default=850.0, help="SUMO-GUI zoom %% when auto-tracking ambulance (default: 850)")
         p.add_argument("--no-follow", action="store_true", help="Disable automatic camera tracking on ambulance deployment")
         p.add_argument("--output-tag", default="", help="Optional output folder tag")
