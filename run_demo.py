@@ -145,8 +145,13 @@ def print_simulation_report(arm_label: str, route: str, output_dir: Path, reques
         print(f"No completed scenario results found in {output_dir}")
         return
 
-    # If user requested a specific subset on Route 1 (which runs S2 first internally), keep all ran rows
-    # in clean S1..S6 order
+    # Keep only explicitly requested scenarios (e.g. hide Route 1's mandatory S2 setup when user asked for S4)
+    if requested_scenarios:
+        req_set = {s.strip().upper() for s in requested_scenarios.split(",") if s.strip()}
+        filtered = [r for r in rows if r.get("scenario_id", "").upper() in req_set]
+        if filtered:
+            rows = filtered
+
     order = {"S1": 1, "S2": 2, "S3": 3, "S4": 4, "S5": 5, "S6": 6}
     rows.sort(key=lambda r: order.get(r.get("scenario_id", ""), 99))
 
@@ -341,6 +346,7 @@ def install_gui_traci_hook(
     follow_ambulance: bool = True,
     zoom: float = 1100.0,
     ambulance_id: str = "ambulance_1",
+    headless_s2_setup: bool = False,
 ) -> None:
     """Wrap traci.start & traci.simulationStep in memory for SUMO-GUI presentation mode.
 
@@ -370,6 +376,7 @@ def install_gui_traci_hook(
         "tls_last_img": {},
     }
     active_vs = VIEW_SETTINGS if VIEW_SETTINGS.exists() else FALLBACK_VIEW_SETTINGS
+    headless_sumo = find_sumo_binary(gui=False) if headless_s2_setup else ""
 
     def _build_tls_poi_map():
         """Match every visual_tls_<tls>_<edge> POI to its live SUMO link indices."""
@@ -436,6 +443,9 @@ def install_gui_traci_hook(
 
     def _wrapped_start(cmd, *args, **kwargs):
         cmd = list(cmd)
+        # On Route 1, run the mandatory S2 setup silently headless when the user asked for another scenario
+        if headless_s2_setup and headless_sumo and any("S2_moderate" in str(tok) for tok in cmd):
+            cmd[0] = headless_sumo
         is_gui = bool(cmd and "sumo-gui" in Path(cmd[0]).name.lower())
         state["is_gui"] = is_gui
         state["tracked"] = False
@@ -537,13 +547,24 @@ def run_model_a(verify_only: bool = False) -> None:
     )
 
 
+def _needs_headless_s2(route: str, scenarios: str) -> bool:
+    """True when Route 1 was asked for specific scenario(s) that do not include S2."""
+    if route != "1" or not scenarios.strip():
+        return False
+    req = {s.strip().upper() for s in scenarios.split(",") if s.strip()}
+    return bool(req) and "S2" not in req
+
+
 # =============================================================================
 # Scenario 0 — Baseline Reference Run (Preset Route, Normal Signals)
 # =============================================================================
 def run_scenario_0(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
+        install_gui_traci_hook(
+            delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom,
+            headless_s2_setup=_needs_headless_s2(route, scenarios),
+        )
 
     sys.path.insert(0, str(SCENARIO0_SRC))
     mod_name = "run_scenarios" if route == "1" else "run_scenarios_pair2"
@@ -695,7 +716,10 @@ def run_model_b(mask_pct: int = 20, seed: int = 42, sample_rows: int = 12, edge_
 def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
+        install_gui_traci_hook(
+            delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom,
+            headless_s2_setup=_needs_headless_s2(route, scenarios),
+        )
 
     sys.path.insert(0, str(MODEL_C_SRC))
     sys.path.insert(0, str(SCENARIO0_SRC))
@@ -735,7 +759,10 @@ def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, controller_off: bool, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
+        install_gui_traci_hook(
+            delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom,
+            headless_s2_setup=_needs_headless_s2(route, scenarios),
+        )
 
     sys.path.insert(0, str(SCENARIO0_SRC))
     sys.path.insert(0, str(MODEL_D_SRC))
@@ -776,7 +803,10 @@ def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, use_v5: bool, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
+        install_gui_traci_hook(
+            delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom,
+            headless_s2_setup=_needs_headless_s2(route, scenarios),
+        )
 
     cd_src = MODEL_CD_DIR / "c_plus_d"
     v5_src = MODEL_CD_DIR / "routex_v5"
