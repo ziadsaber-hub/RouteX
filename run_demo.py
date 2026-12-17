@@ -10,7 +10,7 @@ Usage (interactive menu):
 
 Usage (direct CLI commands):
     python run_demo.py a                                  # Model A: verify matrices + open Dokki map in SUMO-GUI
-    python run_demo.py a --verify-only                    # Model A: matrix verification only (no GUI)
+    python run_demo.py a --no-gui                         # Model A: read-only matrix verification only (no GUI)
     python run_demo.py s0 --route 1 --scenarios S4 --gui  # Scenario 0: baseline reference run (visual SUMO-GUI)
     python run_demo.py b                                  # Model B: live estimation (Real vs Estimated + Error %)
     python run_demo.py b --mask-pct 20 --seed 42 --rows 12
@@ -530,21 +530,195 @@ def install_gui_traci_hook(
 
 
 # =============================================================================
-# Model A — Dokki Road Network Map & Matrix Verification
+# Model A — Dokki Road Network Map & Matrix Verification (Read-Only)
 # =============================================================================
-def run_model_a(verify_only: bool = False) -> None:
-    print("\n=== Model A: Road-Network Matrices Verification ===")
-    subprocess.run(
-        [sys.executable, str(MODEL_A_MATRICES / "build_and_verify_matrices.py")],
-        check=True,
+def verify_model_a_matrices() -> dict:
+    """Validate Model A index CSVs and committed matrices strictly read-only."""
+    import math  # noqa: PLC0415
+    import networkx as nx  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+    import scipy.sparse as sparse  # noqa: PLC0415
+
+    def _read_csv(name: str) -> list[dict[str, str]]:
+        with (MODEL_A_MATRICES / name).open("r", newline="", encoding="utf-8-sig") as fh:
+            return list(csv.DictReader(fh))
+
+    node_rows = _read_csv("Node_Index.csv")
+    edge_rows = _read_csv("Edge_Index.csv")
+    n, m = len(node_rows), len(edge_rows)
+    assert n > 0 and m > 0, "Empty network"
+
+    node_ids = [int(r["node_id"]) for r in node_rows]
+    assert len(set(node_ids)) == n, "Duplicate node ID"
+    assert [int(r["node_index_0based"]) for r in node_rows] == list(range(n)), "Node ordering broken"
+    node_to_index = {node_id: i for i, node_id in enumerate(node_ids)}
+
+    keys = [(int(r["u_node_id"]), int(r["v_node_id"]), int(r["key"])) for r in edge_rows]
+    assert len(set(keys)) == m, "Duplicate (u,v,key) edge"
+    assert [int(r["edge_index_0based"]) for r in edge_rows] == list(range(m)), "Edge ordering broken"
+
+    src, dst, frows = [], [], []
+    G = nx.MultiDiGraph()
+    G.add_nodes_from(range(n))
+    for j, (r, (u, v, _key)) in enumerate(zip(edge_rows, keys)):
+        assert u in node_to_index and v in node_to_index, f"Edge {j} has unknown endpoint"
+        assert u != v, f"Edge {j} is a self-loop"
+        ui, vi = node_to_index[u], node_to_index[v]
+        assert int(r["source_node_index_0based"]) == ui
+        assert int(r["target_node_index_0based"]) == vi
+        src.append(ui)
+        dst.append(vi)
+
+        length = float(r["length_m"])
+        speed = float(r["reference_speed_kph"])
+        assert math.isfinite(length) and length > 0, f"Invalid length in edge {j}"
+        assert math.isfinite(speed) and speed > 0, f"Invalid speed in edge {j}"
+        exact_t = 3.6 * length / speed
+        assert abs(exact_t - float(r["free_flow_s_precise"])) < 1e-9
+        assert abs(exact_t - float(r["workbook_free_flow_s_rounded"])) <= 0.00500001
+
+        raw_lane = r["lanes_numeric"].strip()
+        lane = float(raw_lane) if raw_lane else float("nan")
+        if raw_lane:
+            assert math.isfinite(lane) and lane >= 1 and lane.is_integer()
+        frows.append((length, lane, speed, exact_t))
+        G.add_edge(ui, vi, key=j, weight=exact_t)
+
+    src_arr, dst_arr = np.asarray(src), np.asarray(dst)
+    F = np.asarray(frows, dtype=np.float64)
+    assert np.all(np.isfinite(F)), "Road feature matrix contains unresolved or invalid entries"
+    assert np.all(F[:, 1] >= 1), "Invalid lane count"
+
+    # Binary directed adjacency (n x n) and signed incidence (n x m: -1 tail, +1 head)
+    A = sparse.coo_matrix((np.ones(m, dtype=np.int8), (src_arr, dst_arr)), shape=(n, n)).tocsr()
+    A.data[:] = 1
+    A.eliminate_zeros()
+
+    edge_indices = np.arange(m)
+    B = sparse.coo_matrix(
+        (
+            np.concatenate((-np.ones(m, dtype=np.int8), np.ones(m, dtype=np.int8))),
+            (np.concatenate((src_arr, dst_arr)), np.concatenate((edge_indices, edge_indices))),
+        ),
+        shape=(n, m),
+    ).tocsr()
+
+    assert A.shape == (n, n) and B.shape == (n, m) and F.shape == (m, 4)
+    assert A.nnz == len(set(zip(src, dst)))
+    assert set(np.unique(A.data)) == {1}
+    assert B.nnz == 2 * m, "Each edge must have exactly two incidence entries"
+    assert np.all(B.getnnz(axis=0) == 2)
+    assert np.all(np.asarray(B.sum(axis=0)) == 0)
+
+    # Graph vs. matrix consistency & Dijkstra flow-conservation check (B x = b)
+    assert G.number_of_nodes() == n and G.number_of_edges() == m
+    weak = nx.number_weakly_connected_components(G)
+    strong = nx.number_strongly_connected_components(G)
+    rank = int(np.linalg.matrix_rank(B.toarray().astype(np.float64)))
+    assert rank == n - weak, "Incidence matrix rank disagrees with weak connectivity"
+
+    source = node_to_index[node_ids[0]]
+    distances, paths = nx.single_source_dijkstra(G, source=source, weight="weight")
+    target = max(distances, key=lambda i: distances[i])
+    path = paths[target]
+    x = np.zeros(m, dtype=np.int8)
+    for ui, vi in zip(path[:-1], path[1:]):
+        best_edge = min(G[ui][vi], key=lambda k: G[ui][vi][k]["weight"])
+        x[best_edge] = 1
+    b = np.zeros(n, dtype=np.int64)
+    b[source] = -1
+    b[target] = +1
+    assert np.array_equal(B @ x, b), "Route fails node-flow conservation"
+    assert np.isclose(float(F[:, 3] @ x), distances[target], rtol=0, atol=1e-9)
+
+    # Read-only consistency check against committed matrix files on disk (never writes)
+    a_disk = sparse.load_npz(MODEL_A_MATRICES / "A_adjacency_sparse.npz")
+    b_disk = sparse.load_npz(MODEL_A_MATRICES / "B_incidence_sparse.npz")
+    f_disk = np.load(MODEL_A_MATRICES / "F_features_numeric.npy")
+    assert (A != a_disk).nnz == 0, "Committed A_adjacency_sparse.npz differs from CSV rebuild"
+    assert (B != b_disk).nnz == 0, "Committed B_incidence_sparse.npz differs from CSV rebuild"
+    assert np.allclose(F, f_disk, equal_nan=True), "Committed F_features_numeric.npy differs from CSV rebuild"
+
+    summary = {
+        "nodes": n,
+        "directed_edges": m,
+        "A_shape": A.shape,
+        "A_nnz": int(A.nnz),
+        "B_shape": B.shape,
+        "B_nnz": int(B.nnz),
+        "F_shape": F.shape,
+        "weak_components": weak,
+        "strong_components": strong,
+        "incidence_rank": rank,
+        "route_origin": node_ids[source],
+        "route_dest": node_ids[target],
+        "route_edges": int(x.sum()),
+        "route_free_flow_s": float(F[:, 3] @ x),
+    }
+
+    print("\n" + "=" * 78)
+    print("  Model A — Dokki Road-Network Matrices Verification (Read-Only)")
+    print("=" * 78)
+    print(f"  Network Graph       : {n} nodes | {m} directed edges")
+    print(f"  Adjacency Matrix A  : shape {A.shape[0]}x{A.shape[1]} | nnz = {A.nnz} (binary CSR, matches disk)")
+    print(f"  Incidence Matrix B  : shape {B.shape[0]}x{B.shape[1]} | nnz = {B.nnz} (rank = {rank}, matches disk)")
+    print(f"  Feature Matrix F    : shape {F.shape[0]}x{F.shape[1]} (length, lanes, speed, free_flow_s; matches disk)")
+    print(f"  Connectivity        : {weak} weak component(s) | {strong} strong component(s)")
+    print(
+        f"  Flow Test (B x = b) : PASS (node {summary['route_origin']} -> {summary['route_dest']}, "
+        f"{summary['route_edges']} edges, {summary['route_free_flow_s']:.2f} s free-flow)"
     )
+    print("  Disk Artifacts      : Verified read-only (0 files modified or created)")
+    print("=" * 78)
+    return summary
+
+
+def build_model_a_sumo_cmd() -> list[str]:
+    """Build the SUMO-GUI command for Model A using the latest RouteX visuals."""
+    sumo_bin = find_sumo_binary(gui=True)
+    sim_dir = DOKKI_SUMO / "simulation"
+    cfg = sim_dir / "dokki_visual.sumocfg"
+    active_vs = VIEW_SETTINGS if VIEW_SETTINGS.exists() else FALLBACK_VIEW_SETTINGS
+    add_files = [
+        str(p) for p in (sim_dir / "traffic_lights.add.xml", HOSPITALS_ADD) if p.exists()
+    ]
+    cmd = [
+        sumo_bin,
+        "-c", str(cfg),
+        "--start",
+        "--quit-on-end",
+        "--delay", "0",
+    ]
+    if active_vs.exists():
+        cmd.extend(["--gui-settings-file", str(active_vs)])
+    if add_files:
+        cmd.extend(["--additional-files", ",".join(add_files)])
+    return cmd
+
+
+def run_model_a(verify_only: bool = False, delay_ms: int = 30) -> None:
+    verify_model_a_matrices()
     if verify_only:
         return
-    print("\n=== Model A: Launching Dokki Visual Map in SUMO-GUI ===")
-    subprocess.run(
-        [sys.executable, str(DOKKI_SUMO / "simulation" / "run_visual_stop.py")],
-        check=True,
+
+    import traci  # noqa: PLC0415
+
+    cmd = build_model_a_sumo_cmd()
+    install_gui_traci_hook(
+        delay_ms=delay_ms,
+        warmup_delay_ms=delay_ms,
+        follow_ambulance=False,
     )
+    print("\n=== Model A: Launching Dokki Visual Map in SUMO-GUI (Latest RouteX Visuals) ===", flush=True)
+    try:
+        traci.start(cmd)
+        while traci.simulation.getMinExpectedNumber() > 0:
+            traci.simulationStep()
+    except (KeyboardInterrupt, traci.exceptions.FatalTraCIError):
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            traci.close()
 
 
 def _needs_headless_s2(route: str, scenarios: str) -> bool:
@@ -896,7 +1070,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="mode")
 
     pa = sub.add_parser("a", help="Model A: verify matrices and open Dokki SUMO-GUI map")
-    pa.add_argument("--verify-only", action="store_true", help="Only verify matrices without opening SUMO-GUI")
+    pa.add_argument("--gui", action="store_true", help="Launch Dokki map in SUMO-GUI with latest visuals (default)")
+    pa.add_argument("--no-gui", action="store_true", help="Read-only matrix verification only without opening SUMO-GUI")
+    pa.add_argument("--verify-only", action="store_true", help="Alias for --no-gui: verify matrices without opening SUMO-GUI")
+    pa.add_argument("--delay", type=int, default=30, help="SUMO-GUI step delay in ms for Model A visual map (default: 30)")
 
     pb = sub.add_parser("b", help="Model B: live estimation (Real vs Estimated + Error %)")
     pb.add_argument("--mask-pct", type=int, default=20, help="Percentage of observed roads to mask (default: 20)")
@@ -932,7 +1109,7 @@ def main() -> None:
         return
     args = build_parser().parse_args()
     if args.mode == "a":
-        run_model_a(verify_only=args.verify_only)
+        run_model_a(verify_only=(args.verify_only or args.no_gui), delay_ms=args.delay)
     elif args.mode == "s0":
         run_scenario_0(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, not args.no_follow, args.zoom)
     elif args.mode == "b":
