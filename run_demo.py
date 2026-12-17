@@ -26,6 +26,7 @@ Notes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -46,7 +47,30 @@ MODEL_D_DIR = ROOT / "model_D"
 MODEL_D_SRC = MODEL_D_DIR / "src"
 MODEL_D_CFG = MODEL_D_DIR / "config"
 MODEL_CD_DIR = ROOT / "model_C_and_D_integration"
-VIEW_SETTINGS = DOKKI_SUMO / "simulation" / "routex.viewsettings.xml"
+DEMO_VISUALS = ROOT / "demo_visuals"
+VIEW_SETTINGS = DEMO_VISUALS / "routex_gui.viewsettings.xml"
+FALLBACK_VIEW_SETTINGS = DOKKI_SUMO / "simulation" / "routex.viewsettings.xml"
+HOSPITALS_ADD = DOKKI_SUMO / "simulation" / "hospitals.add.xml"
+
+# Realistic multi-color palette for ordinary cars in SUMO-GUI (purely visual)
+CAR_PALETTE = (
+    (45, 90, 155, 255),    # navy blue
+    (215, 220, 226, 255),  # silver
+    (72, 78, 86, 255),     # charcoal
+    (175, 42, 48, 255),    # burgundy
+    (46, 125, 92, 255),    # forest green
+    (210, 185, 145, 255),  # champagne / sand
+    (66, 133, 180, 255),   # steel blue
+    (242, 244, 247, 255),  # pearl white
+    (186, 104, 48, 255),   # copper / bronze
+    (112, 128, 144, 255),  # slate
+    (212, 165, 55, 255),   # taxi gold
+)
+
+
+def _car_color(veh_id: str) -> tuple[int, int, int, int]:
+    digest = int(hashlib.md5(veh_id.encode("utf-8")).hexdigest()[:8], 16)
+    return CAR_PALETTE[digest % len(CAR_PALETTE)]
 
 
 def find_sumo_binary(gui: bool) -> str:
@@ -77,16 +101,18 @@ def install_gui_traci_hook(
     delay_ms: int = 80,
     warmup_delay_ms: int = 30,
     follow_ambulance: bool = True,
-    zoom: float = 850.0,
+    zoom: float = 1100.0,
     ambulance_id: str = "ambulance_1",
 ) -> None:
     """Wrap traci.start & traci.simulationStep in memory for SUMO-GUI presentation mode.
 
+    - Loads the georeferenced Dokki OpenStreetMap background, real-world 2D vehicle
+      shapes, hospital icons, and multi-colored ordinary cars (zero physics impact).
     - Warm-up (before ambulance spawns): runs at `warmup_delay_ms` (default 30 ms) so
       you can smoothly explore the Dokki map manually before deployment.
     - On ambulance deployment: automatically locks SUMO-GUI onto `ambulance_1`
-      (`trackVehicle` + `setZoom`) and paces steps at `delay_ms` (default 80 ms) for
-      smooth, watchable visualization without wasting presentation time.
+      (`trackVehicle` + `setZoom`), pulses its visual highlight, and paces steps at
+      `delay_ms` (default 80 ms).
     - Leaves all team-member source files completely untouched.
     """
     import traci  # noqa: PLC0415
@@ -96,7 +122,8 @@ def install_gui_traci_hook(
 
     orig_start = traci.start
     orig_step = traci.simulationStep
-    state = {"is_gui": False, "tracked": False, "active": False}
+    state = {"is_gui": False, "tracked": False, "active": False, "colored": set(), "pulse": 0}
+    active_vs = VIEW_SETTINGS if VIEW_SETTINGS.exists() else FALLBACK_VIEW_SETTINGS
 
     def _wrapped_start(cmd, *args, **kwargs):
         cmd = list(cmd)
@@ -104,13 +131,22 @@ def install_gui_traci_hook(
         state["is_gui"] = is_gui
         state["tracked"] = False
         state["active"] = False
+        state["colored"] = set()
+        state["pulse"] = 0
         if is_gui:
             if "--start" not in cmd:
                 cmd.append("--start")
             if "--delay" not in cmd:
                 cmd.extend(["--delay", "0"])  # pacing handled dynamically in _wrapped_step
-            if VIEW_SETTINGS.exists() and "--gui-settings-file" not in cmd:
-                cmd.extend(["--gui-settings-file", str(VIEW_SETTINGS)])
+            if active_vs.exists() and "--gui-settings-file" not in cmd:
+                cmd.extend(["--gui-settings-file", str(active_vs)])
+            # Include visual-only Dokki hospital icons if not already in -a
+            if HOSPITALS_ADD.exists():
+                for idx, tok in enumerate(cmd):
+                    if tok in ("-a", "--additional-files") and idx + 1 < len(cmd):
+                        if "hospitals.add.xml" not in cmd[idx + 1]:
+                            cmd[idx + 1] = f"{cmd[idx + 1]},{HOSPITALS_ADD}"
+                        break
         return orig_start(cmd, *args, **kwargs)
 
     def _wrapped_step(*args, **kwargs):
@@ -118,9 +154,29 @@ def install_gui_traci_hook(
         if not state["is_gui"]:
             return res
         try:
-            in_sim = ambulance_id in traci.vehicle.getIDList()
+            vehs = traci.vehicle.getIDList()
         except Exception:
-            in_sim = False
+            vehs = ()
+
+        # Assign realistic multi-color palette to ordinary cars (purely visual)
+        colored = state["colored"]
+        for vid in vehs:
+            if vid != ambulance_id and vid not in colored:
+                try:
+                    traci.vehicle.setColor(vid, _car_color(vid))
+                except Exception:
+                    pass
+                colored.add(vid)
+
+        in_sim = ambulance_id in vehs
+        if in_sim:
+            # Subtle white / emergency-red visual pulse so ambulance stands out clearly
+            state["pulse"] += 1
+            try:
+                amb_col = (255, 255, 255, 255) if (state["pulse"] % 2 == 0) else (255, 90, 90, 255)
+                traci.vehicle.setColor(ambulance_id, amb_col)
+            except Exception:
+                pass
 
         if in_sim and not state["tracked"]:
             state["tracked"] = True
@@ -173,7 +229,7 @@ def run_model_a(verify_only: bool = False) -> None:
 # =============================================================================
 # Scenario 0 — Baseline Reference Run (Preset Route, Normal Signals)
 # =============================================================================
-def run_scenario_0(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 850.0) -> None:
+def run_scenario_0(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
         install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
@@ -317,7 +373,7 @@ def run_model_b(mask_pct: int = 20, seed: int = 42, sample_rows: int = 12, edge_
 # =============================================================================
 # Model C — Routing & Rerouting Only (v1plus_fair)
 # =============================================================================
-def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 850.0) -> None:
+def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
         install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
@@ -349,7 +405,7 @@ def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 # =============================================================================
 # Model D — Baseline Routing + ETA Signal Priority (skip_stopped)
 # =============================================================================
-def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, controller_off: bool, follow: bool = True, zoom: float = 850.0) -> None:
+def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, controller_off: bool, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
         install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
@@ -381,7 +437,7 @@ def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 # =============================================================================
 # Model C + D Integration — Full RouteX System (Table 9 or RouteX v5)
 # =============================================================================
-def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, use_v5: bool, follow: bool = True, zoom: float = 850.0) -> None:
+def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, use_v5: bool, follow: bool = True, zoom: float = 1100.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
         install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
@@ -485,7 +541,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--seed", type=int, default=1, help="SUMO random seed (default: 1)")
         p.add_argument("--gui", action="store_true", help="Run visually in SUMO-GUI")
         p.add_argument("--delay", type=int, default=80, help="SUMO-GUI step delay in ms after ambulance deploys (default: 80; warm-up is 30)")
-        p.add_argument("--zoom", type=float, default=850.0, help="SUMO-GUI zoom %% when auto-tracking ambulance (default: 850)")
+        p.add_argument("--zoom", type=float, default=1100.0, help="SUMO-GUI zoom %% when auto-tracking ambulance (default: 1100)")
         p.add_argument("--no-follow", action="store_true", help="Disable automatic camera tracking on ambulance deployment")
         p.add_argument("--output-tag", default="", help="Optional output folder tag")
         if name == "d":
