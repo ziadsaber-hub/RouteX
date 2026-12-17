@@ -51,6 +51,10 @@ DEMO_VISUALS = ROOT / "demo_visuals"
 VIEW_SETTINGS = DEMO_VISUALS / "routex_gui.viewsettings.xml"
 FALLBACK_VIEW_SETTINGS = DOKKI_SUMO / "simulation" / "routex.viewsettings.xml"
 HOSPITALS_ADD = DOKKI_SUMO / "simulation" / "hospitals.add.xml"
+TLS_ICONS_DIR = DOKKI_SUMO / "simulation" / "icons"
+TLS_ICON_GREEN = str(TLS_ICONS_DIR / "traffic_green.png")
+TLS_ICON_YELLOW = str(TLS_ICONS_DIR / "traffic_yellow.png")
+TLS_ICON_RED = str(TLS_ICONS_DIR / "traffic_red.png")
 
 # Realistic multi-color palette for ordinary cars in SUMO-GUI (purely visual)
 CAR_PALETTE = (
@@ -122,8 +126,79 @@ def install_gui_traci_hook(
 
     orig_start = traci.start
     orig_step = traci.simulationStep
-    state = {"is_gui": False, "tracked": False, "active": False, "colored": set(), "pulse": 0}
+    state = {
+        "is_gui": False,
+        "tracked": False,
+        "active": False,
+        "colored": set(),
+        "pulse": 0,
+        "tls_pois": None,
+        "tls_last_img": {},
+    }
     active_vs = VIEW_SETTINGS if VIEW_SETTINGS.exists() else FALLBACK_VIEW_SETTINGS
+
+    def _build_tls_poi_map():
+        """Match every visual_tls_<tls>_<edge> POI to its live SUMO link indices."""
+        poi_map = []
+        try:
+            poi_ids = traci.poi.getIDList()
+            tls_ids = set(traci.trafficlight.getIDList())
+        except Exception:
+            return poi_map
+        links_cache = {}
+        for pid in poi_ids:
+            if not pid.startswith("visual_tls_"):
+                continue
+            parts = pid.split("_", 3)
+            if len(parts) < 4:
+                continue
+            tls_id, edge_part = parts[2], parts[3]
+            if tls_id not in tls_ids:
+                continue
+            # Strip optional trailing lane suffix (e.g. _0) if present
+            edge_id = edge_part.rsplit("_", 1)[0] if edge_part.endswith("_0") else edge_part
+            if tls_id not in links_cache:
+                links_cache[tls_id] = traci.trafficlight.getControlledLinks(tls_id)
+            indices = []
+            for idx, group in enumerate(links_cache[tls_id]):
+                for link in group:
+                    in_edge = link[0].rsplit("_", 1)[0]
+                    if in_edge == edge_id:
+                        indices.append(idx)
+                        break
+            if indices:
+                poi_map.append((pid, tls_id, tuple(indices)))
+        return poi_map
+
+    def _update_tls_icons():
+        if state["tls_pois"] is None:
+            state["tls_pois"] = _build_tls_poi_map()
+        if not state["tls_pois"]:
+            return
+        tls_states = {}
+        last_img = state["tls_last_img"]
+        for pid, tls_id, indices in state["tls_pois"]:
+            if tls_id not in tls_states:
+                try:
+                    tls_states[tls_id] = traci.trafficlight.getRedYellowGreenState(tls_id)
+                except Exception:
+                    tls_states[tls_id] = ""
+            st = tls_states[tls_id]
+            chars = [st[i] for i in indices if i < len(st)]
+            if not chars:
+                continue
+            if any(c in ("G", "g") for c in chars):
+                img = TLS_ICON_GREEN
+            elif any(c in ("Y", "y") for c in chars):
+                img = TLS_ICON_YELLOW
+            else:
+                img = TLS_ICON_RED
+            if last_img.get(pid) != img:
+                try:
+                    traci.poi.setImageFile(pid, img)
+                    last_img[pid] = img
+                except Exception:
+                    pass
 
     def _wrapped_start(cmd, *args, **kwargs):
         cmd = list(cmd)
@@ -133,6 +208,8 @@ def install_gui_traci_hook(
         state["active"] = False
         state["colored"] = set()
         state["pulse"] = 0
+        state["tls_pois"] = None
+        state["tls_last_img"] = {}
         if is_gui:
             if "--start" not in cmd:
                 cmd.append("--start")
@@ -157,6 +234,9 @@ def install_gui_traci_hook(
             vehs = traci.vehicle.getIDList()
         except Exception:
             vehs = ()
+
+        # Sync dynamic roadside traffic-light icons with real SUMO signal states
+        _update_tls_icons()
 
         # Assign realistic multi-color palette to ordinary cars (purely visual)
         colored = state["colored"]
