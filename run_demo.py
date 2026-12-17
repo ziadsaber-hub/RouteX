@@ -30,6 +30,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -72,27 +73,81 @@ def find_sumo_binary(gui: bool) -> str:
     )
 
 
-def install_gui_traci_hook(delay_ms: int = 0) -> None:
-    """Wrap traci.start in memory so SUMO-GUI opens with RouteX view settings and auto-starts."""
+def install_gui_traci_hook(
+    delay_ms: int = 60,
+    follow_ambulance: bool = True,
+    zoom: float = 850.0,
+    ambulance_id: str = "ambulance_1",
+) -> None:
+    """Wrap traci.start & traci.simulationStep in memory for SUMO-GUI presentation mode.
+
+    - Warm-up (before ambulance spawns): runs at delay=0 ms so you can freely explore
+      the Dokki map while traffic builds up quickly.
+    - On ambulance deployment: automatically locks SUMO-GUI onto `ambulance_1`
+      (`trackVehicle` + `setZoom`) and paces steps at `delay_ms` (default 60 ms) for
+      smooth, watchable visualization without wasting presentation time.
+    - Leaves all team-member source files completely untouched.
+    """
     import traci  # noqa: PLC0415
 
     if getattr(traci.start, "_routex_gui_wrapped", False):
         return
+
     orig_start = traci.start
+    orig_step = traci.simulationStep
+    state = {"is_gui": False, "tracked": False, "active": False}
 
     def _wrapped_start(cmd, *args, **kwargs):
         cmd = list(cmd)
-        if cmd and "sumo-gui" in Path(cmd[0]).name.lower():
+        is_gui = bool(cmd and "sumo-gui" in Path(cmd[0]).name.lower())
+        state["is_gui"] = is_gui
+        state["tracked"] = False
+        state["active"] = False
+        if is_gui:
             if "--start" not in cmd:
                 cmd.append("--start")
+            if "--delay" not in cmd:
+                cmd.extend(["--delay", "0"])  # fast warm-up until ambulance deploys
             if VIEW_SETTINGS.exists() and "--gui-settings-file" not in cmd:
                 cmd.extend(["--gui-settings-file", str(VIEW_SETTINGS)])
-            if delay_ms > 0 and "--delay" not in cmd:
-                cmd.extend(["--delay", str(delay_ms)])
         return orig_start(cmd, *args, **kwargs)
+
+    def _wrapped_step(*args, **kwargs):
+        res = orig_step(*args, **kwargs)
+        if not state["is_gui"]:
+            return res
+        try:
+            in_sim = ambulance_id in traci.vehicle.getIDList()
+        except Exception:
+            in_sim = False
+
+        if in_sim and not state["tracked"]:
+            state["tracked"] = True
+            state["active"] = True
+            if follow_ambulance:
+                try:
+                    views = traci.gui.getIDList()
+                    view_id = views[0] if views else traci.gui.DEFAULT_VIEW
+                    traci.gui.trackVehicle(view_id, ambulance_id)
+                    if zoom > 0:
+                        traci.gui.setZoom(view_id, float(zoom))
+                    t_now = float(traci.simulation.getTime())
+                    print(
+                        f"[GUI] {ambulance_id} deployed at t={t_now:.0f}s — "
+                        f"tracking enabled (zoom={zoom:.0f}%, delay={delay_ms}ms)"
+                    )
+                except Exception as exc:
+                    print(f"[GUI] Auto-track skipped ({exc})")
+        elif not in_sim and state["tracked"]:
+            state["active"] = False
+
+        if state["active"] and delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
+        return res
 
     _wrapped_start._routex_gui_wrapped = True
     traci.start = _wrapped_start
+    traci.simulationStep = _wrapped_step
 
 
 # =============================================================================
@@ -116,10 +171,10 @@ def run_model_a(verify_only: bool = False) -> None:
 # =============================================================================
 # Scenario 0 — Baseline Reference Run (Preset Route, Normal Signals)
 # =============================================================================
-def run_scenario_0(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str) -> None:
+def run_scenario_0(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 850.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms)
+        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
 
     sys.path.insert(0, str(SCENARIO0_SRC))
     mod_name = "run_scenarios" if route == "1" else "run_scenarios_pair2"
@@ -260,10 +315,10 @@ def run_model_b(mask_pct: int = 20, seed: int = 42, sample_rows: int = 12, edge_
 # =============================================================================
 # Model C — Routing & Rerouting Only (v1plus_fair)
 # =============================================================================
-def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str) -> None:
+def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, follow: bool = True, zoom: float = 850.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms)
+        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
 
     sys.path.insert(0, str(MODEL_C_SRC))
     sys.path.insert(0, str(SCENARIO0_SRC))
@@ -292,10 +347,10 @@ def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 # =============================================================================
 # Model D — Baseline Routing + ETA Signal Priority (skip_stopped)
 # =============================================================================
-def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, controller_off: bool) -> None:
+def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, controller_off: bool, follow: bool = True, zoom: float = 850.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms)
+        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
 
     sys.path.insert(0, str(SCENARIO0_SRC))
     sys.path.insert(0, str(MODEL_D_SRC))
@@ -324,10 +379,10 @@ def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 # =============================================================================
 # Model C + D Integration — Full RouteX System (Table 9 or RouteX v5)
 # =============================================================================
-def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, use_v5: bool) -> None:
+def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int, output_tag: str, use_v5: bool, follow: bool = True, zoom: float = 850.0) -> None:
     sumo_bin = find_sumo_binary(gui)
     if gui:
-        install_gui_traci_hook(delay_ms)
+        install_gui_traci_hook(delay_ms=delay_ms, follow_ambulance=follow, zoom=zoom)
 
     cd_src = MODEL_CD_DIR / "c_plus_d"
     v5_src = MODEL_CD_DIR / "routex_v5"
@@ -390,7 +445,7 @@ def interactive_menu() -> None:
             scen = "S4"
         gui_ans = (input("Open visual SUMO-GUI? (y/n) [default y]: ").strip() or "y").lower()
         gui = gui_ans.startswith("y")
-        delay = 30 if gui else 0
+        delay = 60 if gui else 0
         if choice == "2":
             run_scenario_0(route, scen, seed=1, gui=gui, delay_ms=delay, output_tag="")
         elif choice == "4":
@@ -427,7 +482,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--scenarios", default="", help="Comma list e.g. S4 or S1,S4 (default: all six)")
         p.add_argument("--seed", type=int, default=1, help="SUMO random seed (default: 1)")
         p.add_argument("--gui", action="store_true", help="Run visually in SUMO-GUI")
-        p.add_argument("--delay", type=int, default=30, help="SUMO-GUI step delay in ms when --gui is set (default: 30)")
+        p.add_argument("--delay", type=int, default=60, help="SUMO-GUI step delay in ms after ambulance deploys (default: 60)")
+        p.add_argument("--zoom", type=float, default=850.0, help="SUMO-GUI zoom %% when auto-tracking ambulance (default: 850)")
+        p.add_argument("--no-follow", action="store_true", help="Disable automatic camera tracking on ambulance deployment")
         p.add_argument("--output-tag", default="", help="Optional output folder tag")
         if name == "d":
             p.add_argument("--controller-off", action="store_true", help="Disable signal priority (baseline check)")
@@ -444,15 +501,15 @@ def main() -> None:
     if args.mode == "a":
         run_model_a(verify_only=args.verify_only)
     elif args.mode == "s0":
-        run_scenario_0(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag)
+        run_scenario_0(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, not args.no_follow, args.zoom)
     elif args.mode == "b":
         run_model_b(mask_pct=args.mask_pct, seed=args.seed, sample_rows=args.rows, edge_id=args.edge_id)
     elif args.mode == "c":
-        run_model_c(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag)
+        run_model_c(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, not args.no_follow, args.zoom)
     elif args.mode == "d":
-        run_model_d(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, args.controller_off)
+        run_model_d(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, args.controller_off, not args.no_follow, args.zoom)
     elif args.mode == "cd":
-        run_model_cd(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, args.v5)
+        run_model_cd(args.route, args.scenarios, args.seed, args.gui, args.delay, args.output_tag, args.v5, not args.no_follow, args.zoom)
 
 
 if __name__ == "__main__":
