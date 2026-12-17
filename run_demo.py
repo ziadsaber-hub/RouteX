@@ -26,12 +26,16 @@ Notes:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import csv
 import hashlib
+import io
 import os
 import shutil
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -75,6 +79,230 @@ CAR_PALETTE = (
 def _car_color(veh_id: str) -> tuple[int, int, int, int]:
     digest = int(hashlib.md5(veh_id.encode("utf-8")).hexdigest()[:8], 16)
     return CAR_PALETTE[digest % len(CAR_PALETTE)]
+
+
+# Official Seed 1 Scenario 0 reference travel times (Paper Table 9)
+PAPER_SCENARIO0_TT = {
+    ("1", "S1"): 325, ("1", "S2"): 962, ("1", "S3"): 1582,
+    ("1", "S4"): 1283, ("1", "S5"): 508, ("1", "S6"): 542,
+    ("2", "S1"): 288, ("2", "S2"): 287, ("2", "S3"): 284,
+    ("2", "S4"): 552, ("2", "S5"): 398, ("2", "S6"): 421,
+}
+
+
+class _QuietFilter(io.TextIOBase):
+    """Suppress verbose SUMO/TraCI progress chatter while keeping critical errors."""
+
+    def __init__(self, real_stream):
+        self._real = real_stream
+
+    def write(self, s):
+        return len(s)
+
+    def flush(self):
+        pass
+
+
+@contextlib.contextmanager
+def quiet_simulation_logs():
+    """Silence noisy intermediate simulation logs so only the clean results table prints."""
+    old_out, old_err = sys.stdout, sys.stderr
+    sys.stdout = _QuietFilter(old_out)
+    sys.stderr = _QuietFilter(old_err)
+    try:
+        yield
+    finally:
+        sys.stdout, sys.stderr = old_out, old_err
+
+
+def _f(val, default=0.0):
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _i(val, default=0):
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def print_simulation_report(arm_label: str, route: str, output_dir: Path, requested_scenarios: str = "") -> None:
+    """Print a clean, publication-grade terminal summary matching Chapter 4 of the paper."""
+    summary_csv = output_dir / "all_scenarios_summary.csv"
+    if not summary_csv.exists():
+        print(f"No summary found at {summary_csv}")
+        return
+
+    with summary_csv.open(encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+
+    # If user requested a specific subset on Route 1 (which runs S2 first internally), keep all ran rows
+    # in clean S1..S6 order
+    order = {"S1": 1, "S2": 2, "S3": 3, "S4": 4, "S5": 5, "S6": 6}
+    rows.sort(key=lambda r: order.get(r.get("scenario_id", ""), 99))
+
+    has_d = any(r.get("model_d_controller_on") not in (None, "", "0") for r in rows) or (
+        "Model D" in arm_label or "C + D" in arm_label
+    )
+    has_c = ("Model C" in arm_label or "C + D" in arm_label)
+    has_cd = ("C + D" in arm_label)
+
+    route_name = "Route 1 (181 -> hospital_168)" if route == "1" else "Route 2 (4 -> hospital_95)"
+    print("\n" + "=" * 96)
+    print(f"  RouteX Results — {arm_label} | {route_name}")
+    print("=" * 96)
+
+    # 1) Main Trip & Performance Table
+    hdr = (
+        f"{'Scn':<4} {'Condition':<20} {'Travel(s)':>9} {'Base S0':>8} {'Saved':>7} {'Red.%':>7} "
+        f"{'Wait(s)':>8} {'Dist(m)':>8} {'Arr(s)':>7}"
+    )
+    if has_c:
+        hdr += f" {'Reroutes':>8}"
+    if has_d:
+        hdr += f" {'RedWait':>8} {'Act/Mod':>8}"
+    if has_cd:
+        hdr += f" {'Guard':>6}"
+    print(hdr)
+    print("-" * len(hdr))
+
+    tot_tt = 0.0
+    tot_base = 0.0
+    for r in rows:
+        sid = r.get("scenario_id", "")
+        cond = r.get("scenario", r.get("scenario_name", ""))
+        tt = _f(r.get("ambulance_travel_time_s"))
+        base_tt = PAPER_SCENARIO0_TT.get((route, sid), 0)
+        saved = (base_tt - tt) if base_tt > 0 else 0.0
+        pct = (saved / base_tt * 100.0) if base_tt > 0 else 0.0
+        wait = _f(r.get("ambulance_waiting_time_s"))
+        dist = _f(r.get("ambulance_distance_m"))
+        arr_t = _f(r.get("ambulance_arrival_s"))
+        tot_tt += tt
+        tot_base += base_tt
+
+        line = (
+            f"{sid:<4} {cond:<20} {tt:>9.1f} {base_tt:>8.0f} {saved:>+7.1f} {pct:>6.1f}% "
+            f"{wait:>8.1f} {dist:>8.1f} {arr_t:>7.1f}"
+        )
+        if has_c:
+            reroutes = _i(r.get("route_update_count"))
+            line += f" {reroutes:>8d}"
+        if has_d:
+            sig_wait = _f(r.get("model_d_ambulance_signal_wait_s"))
+            acts = _i(r.get("model_d_priority_activations"))
+            mods = _i(r.get("model_d_priority_actions"))
+            line += f" {sig_wait:>8.1f} {f'{acts}/{mods}':>8}"
+        if has_cd:
+            guards = _i(r.get("c_d_guard_holds"))
+            line += f" {guards:>6d}"
+        print(line)
+
+    if len(rows) > 1 and tot_base > 0:
+        tot_saved = tot_base - tot_tt
+        tot_pct = tot_saved / tot_base * 100.0
+        print("-" * len(hdr))
+        print(
+            f"{'TOT':<4} {'All run cases':<20} {tot_tt:>9.1f} {tot_base:>8.0f} "
+            f"{tot_saved:>+7.1f} {tot_pct:>6.1f}%"
+        )
+
+    # 2) Ordinary Traffic & Safety Table
+    print("\n  Ordinary Traffic & Safety:")
+    print(f"  {'Scn':<4} {'Completed':<10} {'Amb Collisions':>14} {'Traffic Arrived':>17} {'Traffic Mean Wait(s)':>22} {'Traffic TimeLoss(s)':>20}")
+    print("  " + "-" * 92)
+    for r in rows:
+        sid = r.get("scenario_id", "")
+        comp = str(r.get("ambulance_completed", ""))
+        coll = _i(r.get("ambulance_collision_count"))
+        t_arr = _i(r.get("traffic_completed", r.get("traffic_arrived_by_ambulance_stop")))
+        t_unf = _i(r.get("traffic_unfinished", r.get("traffic_not_arrived_by_ambulance_stop")))
+        t_dem = t_arr + t_unf
+        t_wait = _f(r.get("traffic_average_waiting_s"))
+        t_loss = _f(r.get("traffic_average_time_loss_s"))
+        arr_str = f"{t_arr}/{t_dem}" if t_dem > 0 else str(t_arr)
+        print(f"  {sid:<4} {comp:<10} {coll:>14d} {arr_str:>17} {t_wait:>22.2f} {t_loss:>20.2f}")
+
+    # 3) Rerouting Events (Model C / C + D)
+    if has_c:
+        reroute_rows = []
+        for r in rows:
+            sid, cond = r.get("scenario_id", ""), r.get("scenario", r.get("scenario_name", ""))
+            ev_file = output_dir / f"{sid}_{cond}" / "model_c_reroute_events.csv"
+            if ev_file.exists():
+                with ev_file.open(encoding="utf-8-sig") as f:
+                    for ev in csv.DictReader(f):
+                        if ev.get("simulation_time_s") not in ("", None):
+                            reroute_rows.append(ev)
+        if reroute_rows:
+            print("\n  Model C Rerouting Events:")
+            print(f"  {'Scn':<4} {'Time(s)':>8} {'Edge':<15} {'Reason':<20} {'Old->New Est(s)':>18} {'Result':<10}")
+            print("  " + "-" * 80)
+            for ev in reroute_rows:
+                old_e = ev.get("current_route_estimate_s", "") or "blocked"
+                new_e = ev.get("predicted_time_s", "")
+                est_str = f"{old_e} -> {new_e}"
+                print(
+                    f"  {ev.get('scenario_id',''):<4} {_f(ev.get('simulation_time_s')):>8.0f} "
+                    f"{ev.get('current_edge',''):<15} {ev.get('trigger_reason',''):<20} "
+                    f"{est_str:>18} {ev.get('result',''):<10}"
+                )
+
+    # 4) Signalized Intersections & ETA Accuracy (Model D / C + D)
+    if has_d:
+        inter_rows = []
+        eta_by_passage = defaultdict(list)
+        for r in rows:
+            sid, cond = r.get("scenario_id", ""), r.get("scenario", r.get("scenario_name", ""))
+            sdir = output_dir / f"{sid}_{cond}"
+            ifile = sdir / "model_d_intersection_analysis.csv"
+            if ifile.exists():
+                with ifile.open(encoding="utf-8-sig") as f:
+                    inter_rows.extend(list(csv.DictReader(f)))
+            efile = sdir / "model_d_eta_records.csv"
+            if efile.exists():
+                with efile.open(encoding="utf-8-sig") as f:
+                    for er in csv.DictReader(f):
+                        if er.get("actual_arrival_time_s") not in ("", None):
+                            key = (er["scenario_id"], er["traffic_light_id"], er["approach_edge"])
+                            eta_by_passage[key].append((float(er["simulation_time_s"]), abs(float(er["eta_error_s"]))))
+
+        if inter_rows:
+            print("\n  Signalized Intersection Details & ETA Accuracy (Model D):")
+            print(
+                f"  {'Scn':<4} {'TLS':<5} {'Approach Edge':<15} {'Act':>4} {'Cut/Ext':>8} "
+                f"{'RedWait':>8} {'Stop(s)':>8} {'Arr(s)':>7} {'1st ETA Err':>12} {'Final Err':>10}"
+            )
+            print("  " + "-" * 90)
+            first_errs, final_errs = [], []
+            for ir in inter_rows:
+                key = (ir.get("scenario_id", ""), ir.get("traffic_light_id", ""), ir.get("approach_edge", ""))
+                pts = sorted(eta_by_passage.get(key, []))
+                f_err = f"{pts[0][1]:.2f}s" if pts else "-"
+                l_err = f"{pts[-1][1]:.2f}s" if pts else "-"
+                if pts:
+                    first_errs.append(pts[0][1])
+                    final_errs.append(pts[-1][1])
+                cut = _i(ir.get("early_green_truncations"))
+                ext = _i(ir.get("green_extensions"))
+                arr = ir.get("actual_arrival_time_s", "") or "-"
+                print(
+                    f"  {key[0]:<4} {key[1]:<5} {key[2]:<15} {_i(ir.get('priority_activations')):>4d} "
+                    f"{f'{cut}/{ext}':>8} {_f(ir.get('ambulance_signal_wait_s')):>8.1f} "
+                    f"{_f(ir.get('ambulance_stopped_on_approach_s')):>8.1f} {arr:>7} {f_err:>12} {l_err:>10}"
+                )
+            if first_errs:
+                print(
+                    f"  ETA Summary ({len(first_errs)} verified passages): "
+                    f"First ETA MAE = {sum(first_errs)/len(first_errs):.2f} s | "
+                    f"Final ETA MAE = {sum(final_errs)/len(final_errs):.2f} s | "
+                    f"Largest Final Error = {max(final_errs):.2f} s"
+                )
+
+    print("=" * 96 + "\n")
 
 
 def find_sumo_binary(gui: bool) -> str:
@@ -268,13 +496,8 @@ def install_gui_traci_hook(
                     traci.gui.trackVehicle(view_id, ambulance_id)
                     if zoom > 0:
                         traci.gui.setZoom(view_id, float(zoom))
-                    t_now = float(traci.simulation.getTime())
-                    print(
-                        f"[GUI] {ambulance_id} deployed at t={t_now:.0f}s — "
-                        f"tracking enabled (zoom={zoom:.0f}%, delay={delay_ms}ms)"
-                    )
-                except Exception as exc:
-                    print(f"[GUI] Auto-track skipped ({exc})")
+                except Exception:
+                    pass
         elif not in_sim and state["tracked"]:
             state["active"] = False
 
@@ -332,7 +555,12 @@ def run_scenario_0(route: str, scenarios: str, seed: int, gui: bool, delay_ms: i
     if scenarios:
         argv += ["--scenarios", scenarios]
     sys.argv = argv
-    mod.main()
+    print(f"\nRunning Scenario 0 (Baseline) | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
+    with quiet_simulation_logs():
+        mod.main()
+    print_simulation_report(
+        "Scenario 0 (Baseline)", route, DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag, scenarios
+    )
 
 
 # =============================================================================
@@ -479,7 +707,12 @@ def run_model_c(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
 
     mc_launcher.m.BASE_FILE = SCENARIO0_SRC / ("run_scenarios.py" if route == "1" else "run_scenarios_pair2.py")
     mc_launcher.m.CONFIG_FILE = MODEL_C_CFG / ("model_c_config_route1.json" if route == "1" else "model_c_config.json")
-    mc_launcher.m.main()
+    print(f"\nRunning Model C (Dynamic Routing) | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
+    with quiet_simulation_logs():
+        mc_launcher.m.main()
+    print_simulation_report(
+        "Model C (Dynamic Routing)", route, DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag, scenarios
+    )
 
 
 # =============================================================================
@@ -511,7 +744,11 @@ def run_model_d(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int,
     if controller_off:
         argv.append("--controller-off")
     sys.argv = argv
-    mod.main()
+    label = "Model D (Controller OFF)" if controller_off else "Model D (Signal Priority)"
+    print(f"\nRunning {label} | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
+    with quiet_simulation_logs():
+        mod.main()
+    print_simulation_report(label, route, MODEL_D_DIR / "outputs" / tag, scenarios)
 
 
 # =============================================================================
@@ -551,7 +788,13 @@ def run_model_cd(route: str, scenarios: str, seed: int, gui: bool, delay_ms: int
 
     runner_mod.BASE_FILE = SCENARIO0_SRC / ("run_scenarios.py" if route == "1" else "run_scenarios_pair2.py")
     runner_mod.CONFIG_FILE = MODEL_C_CFG / ("model_c_config_route1.json" if route == "1" else "model_c_config.json")
-    runner_mod.main()
+    label = "RouteX v5 (C + D)" if use_v5 else "Model C + D (Integrated RouteX)"
+    print(f"\nRunning {label} | Route {route} | Scenarios: {scenarios or 'S1-S6'} | Seed: {seed} ...")
+    with quiet_simulation_logs():
+        runner_mod.main()
+    print_simulation_report(
+        label, route, DOKKI_SUMO / "experiments" / "scenario_0" / "outputs" / tag, scenarios
+    )
 
 
 # =============================================================================
