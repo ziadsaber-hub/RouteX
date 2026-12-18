@@ -5,9 +5,8 @@ Two combined systems (Model C routing + Model D signal priority). They need the 
 | System | File | Paper |
 |---|---|---|
 | C + D | `scenario_0/src/run_model_c_d.py` | Table 9, "C + D" column (3,941 s) |
-| RouteX v5 | `routex_v5/cd_v5.py` (built on `cd_v3_b.py` and `run_model_c_d_sig.py`) | Section 4.10 (Giza, Table 12) |
+| RouteX v5 | `routex_v5/cd_v5.py` (built on `cd_v3_b.py` and `run_model_c_d_sig.py`) | Section 4.10 (Table 12) |
 
-Full step-by-step instructions are in RouteX_Simulation_Guide.pdf.
 
 ## Setup
 
@@ -25,7 +24,6 @@ python ../../../../routex_v5/nostall.py ../../../../routex_v5/cd_v5.py --route 1
 python ../../../../routex_v5/nostall.py ../../../../routex_v5/cd_v5.py --route 2 --seed 1 --output-tag v5_r2
 ```
 
-`nostall.py` switches off the baseline's 300 s "stuck after reroute" stop (in memory only), so v5 is judged by the same 2-hour limit used in Section 4.10. The Giza network itself is not in this package; these commands run v5 on Dokki.
 
 ## Expected (SUMO 1.28.0, seed 1, travel time in s)
 
